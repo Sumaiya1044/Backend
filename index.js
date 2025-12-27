@@ -1,4 +1,3 @@
-
 const express = require("express");
 const cors = require("cors");
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
@@ -10,200 +9,202 @@ app.use(express.json());
 
 const port = process.env.PORT || 5000;
 
+// ---------------- Mongo URI CHECK ----------------
+if (!process.env.MONGO_URI) {
+  console.error("❌ MONGO_URI is missing");
+  process.exit(1);
+}
 
 const uri = process.env.MONGO_URI;
-  
 
-const client = new MongoClient(uri, { serverApi: ServerApiVersion.v1 });
+// ---------------- Mongo Client ----------------
+const client = new MongoClient(uri, {
+  serverApi: {
+    version: ServerApiVersion.v1,
+    strict: true,
+    deprecationErrors: true,
+  },
+});
 
 let servicesCollection;
 let bookingsCollection;
-let orderCollection; // <-- Added orders collection
+let orderCollection;
 
-
-async function run() {
+// ---------------- Connect DB ----------------
+async function connectDB() {
   try {
     await client.connect();
     const db = client.db("PawMart");
+
     servicesCollection = db.collection("services");
     bookingsCollection = db.collection("bookings");
-    orderCollection = db.collection("orders"); // <-- Added orders collection
-    console.log("Successfully connected to MongoDB!");
-  } catch (err) {
-    console.error("MongoDB connection error:", err.message);
+    orderCollection = db.collection("orders");
+
+    console.log("✅ MongoDB connected successfully");
+  } catch (error) {
+    console.error("❌ MongoDB connection failed:", error.message);
+    process.exit(1);
   }
 }
 
-run();
-
-
+// ---------------- Routes ----------------
 app.get("/", (req, res) => {
   res.send("Hello Developer! Server is running...");
 });
 
-
-
-// GET all services + category filter
+// ---------- GET all services ----------
 app.get("/services", async (req, res) => {
   try {
+    if (!servicesCollection) {
+      return res.status(500).send({ error: "Database not ready" });
+    }
+
     const { category } = req.query;
     const query = category ? { category } : {};
-    const result = await servicesCollection.find(query).toArray();
-    res.send(result);
-  } catch (err) {
+    const services = await servicesCollection.find(query).toArray();
+
+    res.status(200).send(services);
+  } catch (error) {
+    console.error("Services fetch error:", error);
     res.status(500).send({ error: "Failed to fetch services" });
   }
 });
 
-// GET single service
+// ---------- GET single service ----------
 app.get("/services/:id", async (req, res) => {
   try {
-    const id = req.params.id;
-    const result = await servicesCollection.findOne({ _id: new ObjectId(id) });
-    if (!result) return res.status(404).send({ message: "Service not found" });
-    res.send(result);
-  } catch (err) {
+    const service = await servicesCollection.findOne({
+      _id: new ObjectId(req.params.id),
+    });
+
+    if (!service) {
+      return res.status(404).send({ message: "Service not found" });
+    }
+
+    res.send(service);
+  } catch (error) {
     res.status(500).send({ error: "Failed to fetch service" });
   }
 });
 
-// POST new service
+// ---------- POST new service ----------
 app.post("/services", async (req, res) => {
   try {
     const service = req.body;
+
     if (!service.productName || !service.category) {
       return res.status(400).send({ error: "Missing required fields" });
     }
+
     service.createdAt = new Date();
     const result = await servicesCollection.insertOne(service);
+
     res.status(201).send(result);
-  } catch (err) {
+  } catch (error) {
     res.status(500).send({ error: "Failed to add service" });
   }
 });
 
-// UPDATE service
+// ---------- UPDATE service ----------
 app.put("/update-service/:id", async (req, res) => {
   try {
-    const id = req.params.id;
-    const updatedData = req.body;
     const result = await servicesCollection.updateOne(
-      { _id: new ObjectId(id) },
-      { $set: updatedData }
+      { _id: new ObjectId(req.params.id) },
+      { $set: req.body }
     );
-    if (result.matchedCount === 0) return res.status(404).send({ message: "Service not found" });
+
+    if (result.matchedCount === 0) {
+      return res.status(404).send({ message: "Service not found" });
+    }
+
     res.send({ message: "Service updated successfully" });
-  } catch (err) {
+  } catch (error) {
     res.status(500).send({ error: "Failed to update service" });
   }
 });
 
-// DELETE service
+// ---------- DELETE service ----------
 app.delete("/services/:id", async (req, res) => {
   try {
-    const id = req.params.id;
-    const result = await servicesCollection.deleteOne({ _id: new ObjectId(id) });
-    if (result.deletedCount === 0) return res.status(404).send({ message: "Service not found" });
+    const result = await servicesCollection.deleteOne({
+      _id: new ObjectId(req.params.id),
+    });
+
+    if (result.deletedCount === 0) {
+      return res.status(404).send({ message: "Service not found" });
+    }
+
     res.send({ message: "Service deleted successfully" });
-  } catch (err) {
+  } catch (error) {
     res.status(500).send({ error: "Failed to delete service" });
   }
 });
 
-// GET services by user email
-app.get("/my-services", async (req, res) => {
-  try {
-    const email = req.query.email;
-    if (!email) return res.status(400).send({ error: "Email is required" });
-    const result = await servicesCollection.find({ email }).toArray();
-    res.send(result);
-  } catch (err) {
-    res.status(500).send({ error: "Failed to fetch user's services" });
-  }
-});
-
-// ------------------- Bookings Routes -------------------
-
-// POST new booking with percentage-based price adjustment
+// ---------- BOOKINGS ----------
 app.post("/bookings", async (req, res) => {
   try {
     const booking = req.body;
 
-    // Validate required fields
-    if (
-      !booking.buyerName ||
-      !booking.email ||
-      !booking.productId ||
-      !booking.address ||
-      !booking.date ||
-      !booking.phone
-    ) {
+    if (!booking.email || !booking.productId) {
       return res.status(400).send({ error: "Missing required fields" });
     }
 
-    // ---------- Price adjustment ----------
-    const taxPercent = 10; // 10% tax
-    const discountPercent = 5; // 5% discount
-    let originalPrice = parseFloat(booking.price);
-    if (isNaN(originalPrice)) originalPrice = 0;
-
-    // Apply tax
-    let finalPrice = originalPrice + (originalPrice * taxPercent) / 100;
-
-    // Apply discount
-    finalPrice = finalPrice - (finalPrice * discountPercent) / 100;
-
-    booking.price = finalPrice.toFixed(2); // save as string with 2 decimals
-    // -------------------------------------
-
     booking.createdAt = new Date();
-
     const result = await bookingsCollection.insertOne(booking);
-    console.log("New booking inserted:", result);
+
     res.status(201).send({
-      message: "Booking saved successfully",
+      message: "Booking successful",
       bookingId: result.insertedId,
-      finalPrice: booking.price,
     });
-  } catch (err) {
-    console.error("Booking error:", err);
-    res.status(500).send({ error: "Failed to save booking" });
+  } catch (error) {
+    res.status(500).send({ error: "Booking failed" });
   }
 });
 
-// GET all bookings (for admin)
+// ---------- GET bookings by user email ----------
 app.get("/bookings", async (req, res) => {
   try {
-    const bookings = await bookingsCollection.find({}).toArray();
-    res.send(bookings);
-  } catch (err) {
+    if (!bookingsCollection) {
+      return res.status(500).send({ error: "Database not ready" });
+    }
+
+    const { email } = req.query;
+
+    // Validation
+    if (!email) {
+      return res.status(400).send({ error: "Email query is required" });
+    }
+
+    const orders = await bookingsCollection
+      .find({ email })
+      .sort({ createdAt: -1 }) // latest orders first
+      .toArray();
+
+    res.status(200).send(orders);
+  } catch (error) {
+    console.error("Bookings fetch error:", error);
     res.status(500).send({ error: "Failed to fetch bookings" });
   }
 });
 
 
-app.get("/my-bookings", async (req, res) => {
-  try {
-    const email = req.query.email;
-    if (!email) return res.status(400).send({ error: "Email is required" });
-    const bookings = await bookingsCollection.find({ email }).toArray();
-    res.send(bookings);
-  } catch (err) {
-    res.status(500).send({ error: "Failed to fetch user's bookings" });
-  }
-});
-
-
+// ---------- ORDERS ----------
 app.get("/orders", async (req, res) => {
   try {
-    const result = await orderCollection.find().toArray();
-    res.status(200).send(result);
-  } catch (err) {
+    const orders = await orderCollection.find().toArray();
+    res.send(orders);
+  } catch (error) {
     res.status(500).send({ error: "Failed to fetch orders" });
   }
 });
 
-// Start server
-app.listen(port, () => {
-  console.log(`Server is listening on port ${port}`);
-});
+// ---------------- Start Server AFTER DB ----------------
+async function startServer() {
+  await connectDB();
+
+  app.listen(port, () => {
+    console.log(`🚀 Server running on port ${port}`);
+  });
+}
+
+startServer();
